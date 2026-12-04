@@ -13,6 +13,7 @@ export default function TabsLayout() {
       <Tabs.Screen name="pickeo" />
       <Tabs.Screen name="cirugias_programar" />
       <Tabs.Screen name="cirugias_buscar" />
+      <Tabs.Screen name="cirugia_surtir" />
     </Tabs>
   );
 }

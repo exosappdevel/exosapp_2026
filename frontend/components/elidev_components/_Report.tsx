@@ -133,6 +133,9 @@ export interface iMaterialSurtidoGroup {
 export const _MaterialSurtidoList = ({ groups }: { groups?: iMaterialSurtidoGroup[] }) => {
     const { theme } = useApp();
     const [expanded, setExpanded] = useState<Set<number>>(new Set());
+    // Un set grande puede traer miles de partidas: se muestran por tandas para no congelar la app.
+    const PAGE = 100;
+    const [shown, setShown] = useState<Record<number, number>>({});
 
     if (!groups || groups.length === 0) {
         return (
@@ -176,7 +179,7 @@ export const _MaterialSurtidoList = ({ groups }: { groups?: iMaterialSurtidoGrou
                                 />
                             </View>
                         </TouchableOpacity>
-                        {isOpen && items.map((mat, index) => (
+                        {isOpen && items.slice(0, shown[gIndex] ?? PAGE).map((mat, index) => (
                             <View key={index} style={styles.materialItemRow}>
                                 <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
                                     <Text style={[styles.materialReferencia, { color: theme.accent }]}>{mat.referencia || '---'}</Text>
@@ -189,6 +192,17 @@ export const _MaterialSurtidoList = ({ groups }: { groups?: iMaterialSurtidoGrou
                                 {index < items.length - 1 && <View style={[styles.divisor, { backgroundColor: theme.textSub }]} />}
                             </View>
                         ))}
+                        {isOpen && items.length > (shown[gIndex] ?? PAGE) && (
+                            <TouchableOpacity
+                                style={[styles.materialGroupHeader, { borderColor: theme.border, justifyContent: 'center', marginTop: 6 }]}
+                                onPress={() => setShown(prev => ({ ...prev, [gIndex]: (prev[gIndex] ?? PAGE) + PAGE }))}
+                                activeOpacity={0.7}
+                            >
+                                <Text style={[styles.materialGroupTitle, { color: theme.accent }]}>
+                                    {`Mostrar más (${items.length - (shown[gIndex] ?? PAGE)} restantes)`}
+                                </Text>
+                            </TouchableOpacity>
+                        )}
                         {gIndex < groups.length - 1 && <View style={[styles.divisorGroup, { backgroundColor: theme.border }]} />}
                     </View>
                 );

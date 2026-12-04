@@ -297,12 +297,17 @@ class ApiService {
       orderby
     });
   }
+  // sin_material = "1" omite el material surtido (puede ser enorme); pedirlo aparte con cirugia_detalle_material_surtido.
   static async get_cirugia_report(
-    id_cirugia: string,    
+    id_cirugia: string,
+    sin_material: string = "0",
   ) {
     return await this.request("get_cirugia_report", {
-      id_cirugia
+      id_cirugia, sin_material
     });
+  }
+  static async cirugia_detalle_material_surtido(id_cirugia: string) {
+    return await this.request("cirugia_detalle_material_surtido", { id_cirugia });
   }
   static async imprimir_pdf_entregar(id_cirugia: string, url_base:string, show_fotos:string
   ) {    
@@ -369,7 +374,45 @@ class ApiService {
   }   
   static async asignar_reposicion_pieza_danada(id_usuario:string, id_almacen:string, id_registro:string, id_pieza_danada_reporte_inv:string, descontar:string, referencia:string, lote:string, comentarios:string, url_foto:string, pin:string){
     return await this.request("asignar_reposicion_pieza_danada", {id_usuario, id_almacen, id_registro, id_pieza_danada_reporte_inv, descontar, referencia, lote, comentarios, url_foto, pin});
-  } 
-}
+  }
 
+  // --- Surtir cirugía (tab cirugia_surtir) ---
+  // codigo: contenido del QR de la cirugía ("CX<id_cirugia>") o su código completo.
+  static async cirugia_surtir_buscar(id_usuario:string, codigo:string){
+    return await this.request("cirugia_surtir_buscar", {id_usuario, codigo});
+  }
+  static async cirugia_surtir_detalle(id_cirugia:string){
+    return await this.request("cirugia_surtir_detalle", {id_cirugia});
+  }
+  static async cirugia_surtir_buscar_activo(codigo:string){
+    return await this.request("cirugia_surtir_buscar_activo", {codigo});
+  }
+  // alerta_caducidad = "1" cuando el activo trae producto caduco/próximo a caducar: el backend exige el PIN.
+  static async cirugia_surtir_agregar_activo(id_usuario:string, id_cirugia:string, id_set:string, alerta_caducidad:string, pin:string){
+    return await this.request("cirugia_surtir_agregar_activo", {id_usuario, id_cirugia, id_set, alerta_caducidad, pin});
+  }
+  static async cirugia_surtir_eliminar_activo(id_cirugia_mini:string){
+    return await this.request("cirugia_surtir_eliminar_activo", {id_cirugia_mini});
+  }
+  static async cirugia_surtir_buscar_producto(id_almacen:string, codigo2:string){
+    return await this.request("cirugia_surtir_buscar_producto", {id_almacen, codigo2});
+  }
+  // Con id_inventario (escaneo) o con referencia + lote (captura; id_inventario = "0").
+  static async cirugia_surtir_agregar_producto(id_usuario:string, id_almacen:string, id_cirugia:string, id_inventario:string, lote:string, referencia:string, cantidad:string = "1"){
+    return await this.request("cirugia_surtir_agregar_producto", {id_usuario, id_almacen, id_cirugia, id_inventario, lote, referencia, cantidad});
+  }
+  static async cirugia_surtir_eliminar_producto(id_usuario:string, id_cirugia_producto:string){
+    return await this.request("cirugia_surtir_eliminar_producto", {id_usuario, id_cirugia_producto});
+  }
+  // url: la que devuelve uploadFileDirect("cirugia_surtir", ...).
+  static async cirugia_surtir_agregar_foto(id_usuario:string, id_cirugia:string, url:string){
+    return await this.request("cirugia_surtir_agregar_foto", {id_usuario, id_cirugia, url});
+  }
+  static async cirugia_surtir_eliminar_foto(id_cirugia_foto:string){
+    return await this.request("cirugia_surtir_eliminar_foto", {id_cirugia_foto});
+  }
+  static async cirugia_surtir_finalizar(id_cirugia:string){
+    return await this.request("cirugia_surtir_finalizar", {id_cirugia});
+  }
+}
 export default ApiService;

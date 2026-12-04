@@ -28,11 +28,55 @@ trait ExosApp_Cirugias
                                  'vendedor','tecnico','subdistribuidor','codigo_cirugia','limite','orderby']
             ],
             'get_cirugia_report' => [
-                'descripcion' => 'Obtiene el reporte de una cirugía específica.',
-                'parameters' => ['id_cirugia']
+                'descripcion' => 'Obtiene el reporte de una cirugía específica. Con sin_material=1 omite el material surtido (usar cirugia_detalle_material_surtido).',
+                'parameters' => ['id_cirugia', 'sin_material (opcional)']
             ],
             'cirugia_detalle_material_surtido' => [
                 'descripcion' => 'Obtiene el detalle de material surtido de una cirugía específica.',
+                'parameters' => ['id_cirugia']
+            ],
+            'cirugia_surtir_buscar' => [
+                'descripcion' => 'Localiza la cirugía a surtir por el QR "CX<id_cirugia>" (o por su código completo) y registra el inicio del surtido. No permite cirugías finalizadas.',
+                'parameters' => ['id_usuario', 'codigo']
+            ],
+            'cirugia_surtir_detalle' => [
+                'descripcion' => 'Obtiene lo ya surtido a la cirugía: activos, producto suelto y fotos.',
+                'parameters' => ['id_cirugia']
+            ],
+            'cirugia_surtir_buscar_activo' => [
+                'descripcion' => 'Busca un activo (set) por su código QR/barras; devuelve id_set, referencia y la alerta de caducidad de su contenido.',
+                'parameters' => ['codigo']
+            ],
+            'cirugia_surtir_agregar_activo' => [
+                'descripcion' => 'Surte un activo a la cirugía. Si el activo trae producto caduco/próximo a caducar (alerta_caducidad=1) exige el PIN del usuario.',
+                'parameters' => ['id_usuario', 'id_cirugia', 'id_set', 'alerta_caducidad', 'pin']
+            ],
+            'cirugia_surtir_eliminar_activo' => [
+                'descripcion' => 'Quita un activo surtido a la cirugía y lo regresa a estatus Listo para Entregar.',
+                'parameters' => ['id_cirugia_mini']
+            ],
+            'cirugia_surtir_buscar_producto' => [
+                'descripcion' => 'Busca producto suelto en el inventario del almacén por su código 2 (código de barras).',
+                'parameters' => ['id_almacen', 'codigo2']
+            ],
+            'cirugia_surtir_agregar_producto' => [
+                'descripcion' => 'Surte producto suelto a la cirugía y lo descuenta del inventario. Con id_inventario (escaneo) o con referencia + lote (captura).',
+                'parameters' => ['id_usuario', 'id_almacen', 'id_cirugia', 'id_inventario', 'lote', 'referencia', 'cantidad (opcional, default 1)']
+            ],
+            'cirugia_surtir_eliminar_producto' => [
+                'descripcion' => 'Quita producto suelto de la cirugía y regresa la cantidad al inventario.',
+                'parameters' => ['id_usuario', 'id_cirugia_producto']
+            ],
+            'cirugia_surtir_agregar_foto' => [
+                'descripcion' => 'Registra una foto (ya subida con upload_file) en la cirugía.',
+                'parameters' => ['id_usuario', 'id_cirugia', 'url']
+            ],
+            'cirugia_surtir_eliminar_foto' => [
+                'descripcion' => 'Elimina el registro de una foto de la cirugía (no borra el archivo).',
+                'parameters' => ['id_cirugia_foto']
+            ],
+            'cirugia_surtir_finalizar' => [
+                'descripcion' => 'Guarda cambios y marca la cirugía como SURTIDA (estatus 2), cerrando el tiempo de surtido.',
                 'parameters' => ['id_cirugia']
             ],
             'imprimir_pdf_entregar' =>[
@@ -280,7 +324,9 @@ trait ExosApp_Cirugias
 
         return $fotos;
     }
-    public function get_cirugia_report_data($id_cirugia){
+    // $con_material = false omite el material surtido (la parte más pesada: puede tener miles de partidas);
+    // se obtiene aparte con cirugia_detalle_material_surtido.
+    public function get_cirugia_report_data($id_cirugia, $con_material = true){
         $query = "SELECT c.id_cirugia, c.codigo, c.fecha_cirugia, c.estatus,c.fecha_programacion, 
                         case when c.esteril=0 then 'NO' else 'SI' end as esteril, c.notas,
                         c.minialmacen, c.equipo_poder, c.adicionales, c.consumibles,
@@ -338,7 +384,7 @@ trait ExosApp_Cirugias
         }
         
         $fotos = $this->get_cirugia_fotos($id_cirugia);
-        $material_surtido = $this->cirugia_detalle_material_surtido_data($id_cirugia);
+        $material_surtido = $con_material ? $this->cirugia_detalle_material_surtido_data($id_cirugia) : [];
         $data = [
             "id_cirugia" => $row['id_cirugia'],                    
             "codigo" => $row['codigo'],                    
@@ -381,7 +427,7 @@ trait ExosApp_Cirugias
         if (!$id_cirugia) {
             return $this->DatosIncorrectos();
         }  
-        $data = $this->get_cirugia_report_data($id_cirugia);        
+        $data = $this->get_cirugia_report_data($id_cirugia, Requesting("sin_material") != "1");        
         return ( ['result' => 'ok',
                 'result_text' => 'Metodo ejecutado exitosamente en EXOSAPP.PHP',
                 'data_count' => count($data),
@@ -495,37 +541,36 @@ trait ExosApp_Cirugias
                     INNER JOIN activo ON (activo.id_activo = activo_set.id_activo) 
                     WHERE id_cirugia = ".$id_cirugia;
         $qresult = DatasetSQL($query);
+        // Todas las partidas (inventario surtido) de los activos de la cirugía en una sola consulta,
+        // agrupadas por activo surtido (id_cirugia_mini), en el orden en que se surtieron.
+        $partidas = [];
+        $qpart = DatasetSQL("SELECT cmi.id_cirugia_mini, cmi.cantidad, i.lote, i.codigo_2, i.fecha_cad, p.referencia, p.nombre
+                    FROM cirugia_minialmacen cm
+                    INNER JOIN cirugia_minialmacen_inv cmi ON (cmi.id_cirugia_mini = cm.id_cirugia_mini)
+                    INNER JOIN inventario i ON (i.id_inventario = cmi.id_inventario)
+                    LEFT JOIN producto p ON (p.id_producto = i.id_producto)
+                    WHERE cm.id_cirugia = ".intval($id_cirugia)."
+                    ORDER BY cm.id_cirugia_mini, cmi.id_cirugia_inv");
+        while ($rp = mysqli_fetch_array($qpart)){
+            $partidas[$rp['id_cirugia_mini']][] = $rp;
+        }
         while ($row = mysqli_fetch_array($qresult)){		
             $numero++; if ($numero%2==0){ $color_row = "#FFF"; }else{ $color_row = "#EEE"; } 			
             
-            //$query2 = "SELECT id_inventario, cantidad FROM producto_set WHERE id_set = ".$row["id_minialmacen"]; 
-            $query2 = "SELECT id_inventario, cantidad FROM cirugia_minialmacen_inv WHERE id_cirugia_mini = ".$row["id_cirugia_mini"];
-            $qresult2 = DatasetSQL($query2);
+            // Partidas del activo ya cargadas en $partidas (una sola consulta; antes eran ~7 consultas
+            // y 7 conexiones a la BD por partida, y un set grande llegaba a decenas de miles).
             $data =[];
-            while ($row2 = mysqli_fetch_array($qresult2)){				
-                if($row2['id_inventario'] <> ""){
-                    $query3 = "SELECT COUNT(id_producto) AS existe_prod, id_producto, lote, codigo_2, fecha_cad FROM inventario WHERE id_inventario = ".$row2['id_inventario'];
-                    $existe_prod = GetValueSQL($query3,"existe_prod");
-                    if($existe_prod > 0){
-                        $id_producto = GetValueSQL($query3,"id_producto");
-                        $lote = GetValueSQL($query3,"lote");
-                        $fecha_cad = GetValueSQL($query3,"fecha_cad");
-                        $codigo_2 = GetValueSQL($query3,"codigo_2");
-                        $query4 = "SELECT referencia, nombre FROM producto WHERE id_producto = ".$id_producto;
-                        $referencia = GetValueSQL($query4,"referencia");
-                        $nombre = GetValueSQL($query4,"nombre");
-                        $data["item_" . (string)$row_no++ ] = [
-                            'id_activo' =>  $row['id_activo'],
-                            'activo_nombre' =>  strtoupper($row['nombre'].' CAJA '.$row['caja']),
-                            'cantidad' => $row2["cantidad"],
-                            'codigo_2' => $codigo_2,
-                            'referencia' => strtoupper($referencia),
-                            'lote' => $lote,
-                            'fecha_cad' => $fecha_cad,
-                            'nombre' => $nombre
-                        ];                      
-                    }
-                }
+            foreach (($partidas[$row["id_cirugia_mini"]] ?? []) as $row2){
+                $data["item_" . (string)$row_no++ ] = [
+                    'id_activo' =>  $row['id_activo'],
+                    'activo_nombre' =>  strtoupper($row['nombre'].' CAJA '.$row['caja']),
+                    'cantidad' => $row2["cantidad"],
+                    'codigo_2' => $row2["codigo_2"],
+                    'referencia' => strtoupper((string)$row2["referencia"]),
+                    'lote' => $row2["lote"],
+                    'fecha_cad' => $row2["fecha_cad"],
+                    'nombre' => $row2["nombre"]
+                ];
             }
             if (count($data)>0){
                 $sections["item_" . (string)$section_no++] =[
@@ -1005,5 +1050,461 @@ trait ExosApp_Cirugias
             //'times'             => $times
         ];	 
     
-    } 
+    }
+
+
+    // ======================================================================
+    // SURTIR CIRUGIA (app: tab cirugia_surtir)
+    // Porta la lógica de surtir_cirugia.php / surtir_cirugia_producto_suelto.php
+    // del sistema web. Allí el usuario y el almacén salen de $_SESSION; aquí
+    // llegan como id_usuario / id_almacen.
+    // ======================================================================
+
+    private function cs_error($texto){
+        return ['result' => 'error', 'result_text' => $texto];
+    }
+
+    // Una fila (o null) de una consulta en la BD exos.
+    private function cs_row($sql){
+        $ds = DatasetSQL($sql);
+        $row = $ds ? mysqli_fetch_array($ds) : null;
+        return $row ?: null;
+    }
+
+    // Movimiento de almacén (equivale a registra_movimiento_almacen() del sistema web).
+    private function cs_movimiento_almacen($id_inventario, $tipo, $antes, $manipulada, $despues, $comentarios, $id_usuario){
+        ExecuteSQL("INSERT INTO movimiento_almacen (id_inventario, tipo, cantidad_antes, cantidad_manipulada, cantidad_despues, comentarios, kardex, id_usuario_kardex)
+            VALUES (" . intval($id_inventario) . ", " . intval($tipo) . ", " . intval($antes) . ", " . intval($manipulada) . ", " . intval($despues) . ", '" . addslashes($comentarios) . "', NOW(), " . intval($id_usuario) . ")");
+    }
+
+    // Busca la cirugía por el QR "CX<id_cirugia>" (o por su código completo) y
+    // devuelve sus datos de cabecera. Las finalizadas (estatus 3) no se pueden surtir.
+    public function cirugia_surtir_buscar(){
+        global $tipo_usuario_sistemas, $tipo_usuario_almacen, $tipo_usuario_administrador, $tipo_usuario_gerente;
+        $id_usuario = intval(Requesting("id_usuario"));
+        $codigo = trim(addslashes(Requesting("codigo")));
+        if ($codigo === '') {
+            return $this->cs_error('Escanea el QR de la cirugía.');
+        }
+
+        // Primero por código completo; si no existe y viene como "CX<id>" (QR), por id.
+        $row = $this->cs_row("SELECT id_cirugia, codigo, fecha_programacion, fecha_cirugia, estatus FROM cirugia WHERE codigo = '" . $codigo . "' LIMIT 1");
+        if (!$row && strtoupper(substr($codigo, 0, 2)) === 'CX' && ctype_digit(substr($codigo, 2))) {
+            $row = $this->cs_row("SELECT id_cirugia, codigo, fecha_programacion, fecha_cirugia, estatus FROM cirugia WHERE id_cirugia = " . intval(substr($codigo, 2)));
+        }
+        if (!$row) {
+            return $this->cs_error('El código NO se encontró en el registro de cirugías. Por favor verifique.');
+        }
+        if (intval($row['estatus']) === 3) {
+            return $this->cs_error('El estatus de la Cirugia NO permite surtirla.');
+        }
+
+        $id_cirugia = intval($row['id_cirugia']);
+
+        // Inicia la cuenta del tiempo de surtido (solo la primera vez).
+        $existe = GetValueSQL("SELECT COUNT(id_tiempo) AS existe FROM cirugia_tiempo WHERE id_cirugia = " . $id_cirugia, "existe");
+        if ($existe == 0) {
+            ExecuteSQL("INSERT INTO cirugia_tiempo (id_cirugia, tiempo_inicio) VALUES (" . $id_cirugia . ", " . time() . ")");
+        }
+
+        // El producto suelto solo lo surten ciertos tipos de usuario (igual que en la web).
+        $tipo_de_usuario = GetValueSQL("SELECT t.tipo_usuario FROM usuario u LEFT JOIN tipo_usuario t ON u.id_tipo_usuario = t.id_tipo_usuario WHERE u.id_usuario = " . $id_usuario, "tipo_usuario");
+        $permite_suelto = ($tipo_de_usuario === $tipo_usuario_sistemas || $tipo_de_usuario === $tipo_usuario_almacen
+            || $tipo_de_usuario === $tipo_usuario_administrador || $tipo_de_usuario === $tipo_usuario_gerente) ? 1 : 0;
+
+        $fmt = function ($f) { return ($f && strtotime($f)) ? date("d/m/Y H:i", strtotime($f)) : ''; };
+
+        return [
+            'result' => 'ok',
+            'result_text' => 'Cirugía localizada.',
+            'id_cirugia' => $id_cirugia,
+            'codigo' => $row['codigo'],
+            'fecha_programacion' => $fmt($row['fecha_programacion']),
+            'fecha_cirugia' => $fmt($row['fecha_cirugia']),
+            'estatus' => $row['estatus'],
+            'estatus_text' => $this->Get_Estatus_Text($row['estatus']),
+            'permite_suelto' => $permite_suelto
+        ];
+    }
+
+    // Lo ya surtido a la cirugía: activos, producto suelto y fotos.
+    public function cirugia_surtir_detalle(){
+        $id_cirugia = intval(Requesting("id_cirugia"));
+        if (!$id_cirugia) {
+            return $this->DatosIncorrectos();
+        }
+
+        $activos = [];
+        $ds = DatasetSQL("SELECT cm.id_cirugia_mini, a.nombre, s.caja
+            FROM cirugia_minialmacen cm
+            INNER JOIN activo_set s ON (s.id_set = cm.id_minialmacen)
+            INNER JOIN activo a ON (a.id_activo = s.id_activo)
+            WHERE cm.id_cirugia = " . $id_cirugia . " ORDER BY cm.id_cirugia_mini");
+        while ($row = mysqli_fetch_array($ds)) {
+            $activos['item_' . $row['id_cirugia_mini']] = [
+                'id_cirugia_mini' => $row['id_cirugia_mini'],
+                'referencia' => $row['nombre'] . ' CAJA ' . $row['caja']
+            ];
+        }
+
+        $productos = [];
+        $ds = DatasetSQL("SELECT cp.id_cirugia_producto, cp.cantidad, p.referencia, p.nombre, i.lote
+            FROM cirugia_producto cp
+            INNER JOIN inventario i ON (i.id_inventario = cp.id_inventario)
+            INNER JOIN producto p ON (p.id_producto = i.id_producto)
+            WHERE cp.id_cirugia = " . $id_cirugia . " ORDER BY cp.id_cirugia_producto");
+        while ($row = mysqli_fetch_array($ds)) {
+            $productos['item_' . $row['id_cirugia_producto']] = [
+                'id_cirugia_producto' => $row['id_cirugia_producto'],
+                'referencia' => $row['referencia'] . ' / ' . $row['nombre'],
+                'lote' => $row['lote'],
+                'cantidad' => $row['cantidad']
+            ];
+        }
+
+        $fotos = [];
+        $ds = DatasetSQL("SELECT id_cirugia_foto, url_archivo FROM cirugia_foto WHERE id_cirugia = " . $id_cirugia . " ORDER BY id_cirugia_foto");
+        while ($row = mysqli_fetch_array($ds)) {
+            $fotos['item_' . $row['id_cirugia_foto']] = [
+                'id_foto' => $row['id_cirugia_foto'],
+                'url' => $row['url_archivo']
+            ];
+        }
+
+        return [
+            'result' => 'ok',
+            'result_text' => 'Detalle del surtido obtenido.',
+            'activos' => $activos,
+            'productos' => $productos,
+            'fotos' => $fotos
+        ];
+    }
+
+    // Busca un activo por su código y revisa si en su contenido hay producto
+    // caduco o a menos de 30 días de caducar (el usuario deberá confirmar con PIN).
+    public function cirugia_surtir_buscar_activo(){
+        $codigo = trim(addslashes(Requesting("codigo")));
+        if ($codigo === '') {
+            return $this->cs_error('Escanea el código del activo.');
+        }
+
+        $row = $this->cs_row("SELECT s.id_set, s.caja, a.nombre, c.nombre AS categoria, sc.nombre AS subcategoria
+            FROM activo_set s
+            INNER JOIN activo a ON (a.id_activo = s.id_activo)
+            INNER JOIN set_categoria c ON (c.id_set_categoria = a.id_categoria)
+            INNER JOIN set_subcategoria sc ON (sc.id_set_subcategoria = a.id_subcategoria)
+            WHERE s.codigo_qr = '" . $codigo . "' LIMIT 1");
+        if (!$row) {
+            return $this->cs_error('No se encontró el código');
+        }
+        $id_set = intval($row['id_set']);
+        $referencia = $row['categoria'] . ' - ' . $row['subcategoria'] . ' - ' . $row['nombre'] . ' CAJA ' . $row['caja'];
+
+        $alerta = 0;
+        $alerta_texto = '';
+        $ds = DatasetSQL("SELECT ps.cantidad, i.fecha_cad, i.lote, p.referencia, p.nombre
+            FROM producto_set ps
+            INNER JOIN inventario i ON (i.id_inventario = ps.id_inventario)
+            INNER JOIN producto p ON (p.id_producto = i.id_producto)
+            WHERE ps.id_set = " . $id_set);
+        $hoy = strtotime(date("Y-m-d"));
+        while ($r = mysqli_fetch_array($ds)) {
+            if ($r['cantidad'] > 0) {
+                $dias = (strtotime($r['fecha_cad']) - $hoy) / 86400;
+                if ($dias < 30) {
+                    $alerta++;
+                    $alerta_texto .= "DESC: " . $r['nombre'] . " - REF: " . $r['referencia'] . " - LOTE: " . $r['lote'] . "\n";
+                }
+            }
+        }
+
+        return [
+            'result' => 'ok',
+            'result_text' => 'Activo localizado.',
+            'id_set' => $id_set,
+            'referencia' => $referencia,
+            // El sistema web solo pide PIN cuando hay alerta (alerta_caducidad == 1 en el insert).
+            'alerta' => $alerta > 0 ? 1 : 0,
+            'alerta_texto' => $alerta > 0 ? ("El activo contiene los siguientes productos con caducidad vencida o próxima:\n" . $alerta_texto) : ''
+        ];
+    }
+
+    // Surte el activo a la cirugía: lo marca En Cirugía y guarda la "imagen virtual"
+    // de su contenido (cirugia_minialmacen_inv / para_remisionar_tmp).
+    public function cirugia_surtir_agregar_activo(){
+        global $estatus_listo, $estatus_en_cirugia;
+        $id_usuario = intval(Requesting("id_usuario"));
+        $id_cirugia = intval(Requesting("id_cirugia"));
+        $id_set = intval(Requesting("id_set"));
+        $alerta = intval(Requesting("alerta_caducidad"));
+        $pin = trim(addslashes(Requesting("pin")));
+        if (!$id_usuario || !$id_cirugia || !$id_set) {
+            return $this->DatosIncorrectos();
+        }
+
+        if ($alerta == 1) {
+            $pin_usuario = GetValueSQL("SELECT pin FROM usuario WHERE id_usuario = " . $id_usuario, "pin");
+            if ($pin === '' || $pin != $pin_usuario) {
+                return $this->cs_error('El PIN no corresponde al Usuario actual. Por favor verifique.');
+            }
+        }
+
+        $id_estatus_listo = GetValueSQL("SELECT id_estatus_set FROM estatus_set WHERE nombre = '" . $estatus_listo . "'", "id_estatus_set");
+        $id_estatus_en_cirugia = GetValueSQL("SELECT id_estatus_set FROM estatus_set WHERE nombre = '" . $estatus_en_cirugia . "'", "id_estatus_set");
+        $id_estatus_actual = GetValueSQL("SELECT estatus FROM activo_set WHERE id_set = " . $id_set, "estatus");
+
+        if ($id_estatus_actual == $id_estatus_en_cirugia) {
+            // Ya está asignado a otra cirugía: se avisa cuál fue la última.
+            $ubic = $this->cs_row("SELECT c.codigo FROM cirugia_minialmacen cm
+                INNER JOIN cirugia c ON (c.id_cirugia = cm.id_cirugia)
+                WHERE cm.id_minialmacen = " . $id_set . " ORDER BY cm.kardex DESC LIMIT 1");
+            $ubicacion = $ubic ? ('CIRUGIA: ' . $ubic['codigo']) : " 'Cirugía no identificada' ";
+            return $this->cs_error('El estatus actual del Minialmacen indica que se encuentra asignado a la cirugia ' . $ubicacion . '. Por favor verifique.');
+        }
+
+        $resultText = 'Correcto';
+        if ($id_estatus_actual != $id_estatus_en_cirugia && $id_estatus_actual != $id_estatus_listo) {
+            $resultText = 'El estatus del SET indica que es necesario RESURTIR o LAVAR. Por favor verifique antes de entregar.';
+        }
+
+        $existe = GetValueSQL("SELECT COUNT(id_cirugia_mini) AS existe FROM cirugia_minialmacen WHERE id_cirugia = " . $id_cirugia . " AND id_minialmacen = " . $id_set, "existe");
+        if ($existe > 0) {
+            return $this->cs_error('El minialmacen SET ya se encuentra surtido en esta cirugia');
+        }
+
+        $id_cirugia_mini = ExecuteSQL_returnID("INSERT INTO cirugia_minialmacen (id_cirugia, id_minialmacen, kardex, id_usuario_kardex)
+            VALUES (" . $id_cirugia . ", " . $id_set . ", NOW(), " . $id_usuario . ")");
+        if (!$id_cirugia_mini) {
+            return $this->cs_error('No se pudo surtir el activo. Por favor intente de nuevo.');
+        }
+
+        // Registro de la validación de caducos (pin "NA" cuando no hubo alerta).
+        ExecuteSQL("INSERT INTO cirugia_minialmacen_valida_caducos (id_cirugia_mini, pin, kardex, id_usuario_kardex)
+            VALUES (" . $id_cirugia_mini . ", '" . ($alerta == 1 ? $pin : 'NA') . "', NOW(), " . $id_usuario . ")");
+
+        ExecuteSQL("UPDATE activo_set SET estatus = " . $id_estatus_en_cirugia . " WHERE id_set = " . $id_set);
+
+        // Imagen virtual de lo que realmente lleva el SET a la cirugía.
+        $q_inv = "";
+        $q_rem = "";
+        $ds = DatasetSQL("SELECT id_inventario, cantidad FROM producto_set WHERE id_set = " . $id_set);
+        while ($r = mysqli_fetch_array($ds)) {
+            if ($r['cantidad'] > 0) {
+                $q_inv .= "(" . $id_cirugia_mini . ", " . $r['id_inventario'] . ", " . $r['cantidad'] . "),";
+                $q_rem .= "(0, " . $id_cirugia . ", " . $id_set . ", " . $r['id_inventario'] . ", " . $r['cantidad'] . "),";
+            }
+        }
+        if ($q_inv !== "") {
+            ExecuteSQL("INSERT INTO cirugia_minialmacen_inv (id_cirugia_mini, id_inventario, cantidad) VALUES " . rtrim($q_inv, ","));
+            ExecuteSQL("INSERT INTO para_remisionar_tmp (id_jornada, id_cirugia, id_set, id_inventario, cantidad) VALUES " . rtrim($q_rem, ","));
+        }
+
+        return ['result' => 'ok', 'result_text' => $resultText, 'id_cirugia_mini' => $id_cirugia_mini];
+    }
+
+    public function cirugia_surtir_eliminar_activo(){
+        global $estatus_listo;
+        $id_cirugia_mini = intval(Requesting("id_cirugia_mini"));
+        if (!$id_cirugia_mini) {
+            return $this->DatosIncorrectos();
+        }
+        $row = $this->cs_row("SELECT id_cirugia, id_minialmacen FROM cirugia_minialmacen WHERE id_cirugia_mini = " . $id_cirugia_mini);
+        if (!$row) {
+            return $this->cs_error('El activo ya no está surtido en la cirugía.');
+        }
+        $id_cirugia = intval($row['id_cirugia']);
+        $id_set = intval($row['id_minialmacen']);
+
+        // El activo vuelve a Listo para Entregar.
+        $id_estatus_listo = GetValueSQL("SELECT id_estatus_set FROM estatus_set WHERE nombre = '" . $estatus_listo . "'", "id_estatus_set");
+        ExecuteSQL("UPDATE activo_set SET estatus = " . $id_estatus_listo . " WHERE id_set = " . $id_set);
+        ExecuteSQL("DELETE FROM cirugia_minialmacen WHERE id_cirugia_mini = " . $id_cirugia_mini);
+        ExecuteSQL("DELETE FROM cirugia_minialmacen_inv WHERE id_cirugia_mini = " . $id_cirugia_mini);
+        ExecuteSQL("DELETE FROM para_remisionar_tmp WHERE id_jornada = 0 AND id_cirugia = " . $id_cirugia . " AND id_set = " . $id_set);
+
+        return ['result' => 'ok', 'result_text' => 'El registro ha sido eliminado'];
+    }
+
+    // Producto suelto: busca en el inventario del almacén por código 2.
+    public function cirugia_surtir_buscar_producto(){
+        $id_almacen = intval(Requesting("id_almacen"));
+        $codigo2 = trim(addslashes(Requesting("codigo2")));
+        if (!$id_almacen || $codigo2 === '') {
+            return $this->DatosIncorrectos();
+        }
+        // Requesting() ya convierte ' en " ; se prueba también esa variante por si el lector entrega comillas simples.
+        $codigo2_alt = str_replace("'", '"', $codigo2);
+        $row = $this->cs_row("SELECT count(*) as existe, sum(i.cantidad ) as existencia, i.id_inventario, i.lote, p.nombre AS productonombre, p.referencia
+            FROM inventario i
+            INNER JOIN producto p ON (p.id_producto = i.id_producto)
+            WHERE i.id_almacen = " . $id_almacen . "
+              AND (i.codigo_2 = '" . $codigo2 . "' OR i.codigo_2 = '" . $codigo2_alt . "') 
+            LIMIT 1");
+        if ($row['existe'] == 0) {
+            return [
+                'result' => 'error',
+                'result_text' => 'No existe producto con el código '. $codigo2 . ' en el inventario de éste almacén',
+                'id_inventario' => 0, 'lote' => '', 'referencia' => ''
+            ];
+        }
+        if ($row['existencia'] <= 0) {
+            return [
+                'result' => 'error',
+                'result_text' => 'El producto ' . $row['productonombre']. ' no tiene existencia en el inventario en éste almacén',
+                'id_inventario' => 0, 'lote' => '', 'referencia' => ''
+            ];
+        }
+        return [
+            'result' => 'ok',
+            'result_text' => 'Producto localizado.',
+            'id_inventario' => $row['id_inventario'],
+            'lote' => $row['lote'],
+            'referencia' => $row['referencia'] . ' / ' . $row['productonombre']
+        ];
+    }
+
+    // Surte producto suelto: con id_inventario (escaneo del código 2) o con
+    // referencia + lote juntos (captura). Descuenta del inventario del almacén.
+    public function cirugia_surtir_agregar_producto(){
+        $id_usuario = intval(Requesting("id_usuario"));
+        $id_almacen = intval(Requesting("id_almacen"));
+        $id_cirugia = intval(Requesting("id_cirugia"));
+        $id_inventario = intval(Requesting("id_inventario"));
+        $lote = trim(addslashes(Requesting("lote")));
+        $referencia = trim(addslashes(Requesting("referencia")));
+        $cantidad = intval(Requesting("cantidad"));
+        if ($cantidad <= 0) $cantidad = 1;
+        if (!$id_usuario || !$id_almacen || !$id_cirugia) {
+            return $this->DatosIncorrectos();
+        }
+        if ($id_inventario <= 0 && $lote === '' && $referencia === '') {
+            return $this->cs_error('Ingrese código, lote o referencia');
+        }
+
+        $cantidad_inventario = 0;
+        if ($id_inventario > 0) { // se escaneó el código 2
+            $cantidad_inventario = intval(GetValueSQL("SELECT cantidad FROM inventario WHERE id_inventario = " . $id_inventario, "cantidad"));
+        }
+        if ($cantidad_inventario == 0 || $id_inventario <= 0) { // captura: se busca por referencia Y lote
+            $row = $this->cs_row("SELECT i.id_inventario, i.cantidad
+                FROM producto p
+                INNER JOIN inventario i ON (i.id_producto = p.id_producto)
+                WHERE p.referencia = '" . $referencia . "' AND i.lote = '" . $lote . "' AND i.cantidad > 0 AND i.id_almacen = " . $id_almacen . "
+                LIMIT 1");
+            if ($row) {
+                $id_inventario = intval($row['id_inventario']);
+                $cantidad_inventario = intval($row['cantidad']);
+            } else {
+                $id_inventario = 0;
+                $cantidad_inventario = 0;
+            }
+        }
+        if ($cantidad_inventario < $cantidad) {
+            $cantidad_inventario = 0;
+        }
+        if ($cantidad_inventario <= 0) {
+            return $this->cs_error('No hay suficiente producto en inventario. Por favor verifique.');
+        }
+
+        $existe = GetValueSQL("SELECT COUNT(id_cirugia_producto) AS existe FROM cirugia_producto WHERE id_cirugia = " . $id_cirugia . " AND id_inventario = " . $id_inventario, "existe");
+        if ($existe > 0) {
+            ExecuteSQL("UPDATE cirugia_producto SET cantidad = cantidad + " . $cantidad . ", kardex = NOW(), id_usuario_kardex = " . $id_usuario . "
+                WHERE id_cirugia = " . $id_cirugia . " AND id_inventario = " . $id_inventario);
+            $en_tmp = GetValueSQL("SELECT COUNT(id_remisionar) AS existe FROM para_remisionar_tmp WHERE id_cirugia = " . $id_cirugia . " AND id_set = 0 AND id_inventario = " . $id_inventario, "existe");
+            if ($en_tmp > 0) {
+                ExecuteSQL("UPDATE para_remisionar_tmp SET cantidad = cantidad + " . $cantidad . " WHERE id_cirugia = " . $id_cirugia . " AND id_set = 0 AND id_inventario = " . $id_inventario);
+            } else {
+                ExecuteSQL("INSERT INTO para_remisionar_tmp (id_jornada, id_cirugia, id_set, id_inventario, cantidad) VALUES (0, " . $id_cirugia . ", 0, " . $id_inventario . ", " . $cantidad . ")");
+            }
+        } else {
+            ExecuteSQL("INSERT INTO cirugia_producto (id_cirugia, id_inventario, cantidad, kardex, id_usuario_kardex) VALUES (" . $id_cirugia . ", " . $id_inventario . ", " . $cantidad . ", NOW(), " . $id_usuario . ")");
+            ExecuteSQL("INSERT INTO para_remisionar_tmp (id_jornada, id_cirugia, id_set, id_inventario, cantidad) VALUES (0, " . $id_cirugia . ", 0, " . $id_inventario . ", " . $cantidad . ")");
+        }
+
+        // Descuenta del inventario y registra el movimiento.
+        $cantidad_despues = max(0, $cantidad_inventario - $cantidad);
+        ExecuteSQL("UPDATE inventario SET cantidad = " . $cantidad_despues . ", kardex = NOW(), id_usuario_kardex = " . $id_usuario . " WHERE id_inventario = " . $id_inventario);
+        $codigo_cirugia = GetValueSQL("SELECT codigo FROM cirugia WHERE id_cirugia = " . $id_cirugia, "codigo");
+        $this->cs_movimiento_almacen($id_inventario, 0, $cantidad_inventario, $cantidad, $cantidad_despues, "SE PRESTA A " . $codigo_cirugia, $id_usuario);
+
+        return ['result' => 'ok', 'result_text' => 'Correcto'];
+    }
+
+    public function cirugia_surtir_eliminar_producto(){
+        $id_usuario = intval(Requesting("id_usuario"));
+        $id_cirugia_producto = intval(Requesting("id_cirugia_producto"));
+        if (!$id_usuario || !$id_cirugia_producto) {
+            return $this->DatosIncorrectos();
+        }
+        $row = $this->cs_row("SELECT id_cirugia, id_inventario, cantidad FROM cirugia_producto WHERE id_cirugia_producto = " . $id_cirugia_producto);
+        if (!$row) {
+            return $this->cs_error('El producto ya no está surtido en la cirugía.');
+        }
+        $id_cirugia = intval($row['id_cirugia']);
+        $id_inventario = intval($row['id_inventario']);
+        $cantidad = intval($row['cantidad']);
+
+        // Regresa la cantidad al inventario.
+        $cantidad_inventario = intval(GetValueSQL("SELECT cantidad FROM inventario WHERE id_inventario = " . $id_inventario, "cantidad"));
+        $cantidad_despues = max(0, $cantidad_inventario + $cantidad);
+        ExecuteSQL("UPDATE inventario SET cantidad = " . $cantidad_despues . ", kardex = NOW(), id_usuario_kardex = " . $id_usuario . " WHERE id_inventario = " . $id_inventario);
+        $codigo_cirugia = GetValueSQL("SELECT codigo FROM cirugia WHERE id_cirugia = " . $id_cirugia, "codigo");
+        $this->cs_movimiento_almacen($id_inventario, 1, $cantidad_inventario, $cantidad, $cantidad_despues, "ELIMINADO DEL PRESTAMO A " . $codigo_cirugia, $id_usuario);
+
+        ExecuteSQL("DELETE FROM cirugia_producto WHERE id_cirugia_producto = " . $id_cirugia_producto);
+        ExecuteSQL("DELETE FROM para_remisionar_tmp WHERE id_cirugia = " . $id_cirugia . " AND id_set = 0 AND id_inventario = " . $id_inventario);
+
+        return ['result' => 'ok', 'result_text' => 'El registro ha sido eliminado'];
+    }
+
+    // Registra en la cirugía una foto ya subida (action=upload_file, folder=cirugia_surtir).
+    // La url queda relativa a la raíz de exorta, igual que las fotos del sistema web.
+    public function cirugia_surtir_agregar_foto(){
+        $id_usuario = intval(Requesting("id_usuario"));
+        $id_cirugia = intval(Requesting("id_cirugia"));
+        $url = trim(addslashes(Requesting("url")));
+        if (!$id_usuario || !$id_cirugia) {
+            return $this->DatosIncorrectos();
+        }
+        if ($url === '') {
+            return $this->cs_error('Error. Nombre de archivo es necesario.');
+        }
+        $existe = GetValueSQL("SELECT COUNT(id_cirugia_foto) AS existe FROM cirugia_foto WHERE url_archivo = '" . $url . "'", "existe");
+        if ($existe > 0) {
+            return $this->cs_error('Error. Ya existe un archivo con este nombre.');
+        }
+        $id = ExecuteSQL_returnID("INSERT INTO cirugia_foto (id_cirugia, url_archivo, kardex, id_usuario_kardex) VALUES (" . $id_cirugia . ", '" . $url . "', NOW(), " . $id_usuario . ")");
+        if (!$id) {
+            return $this->cs_error('No se pudo guardar la foto.');
+        }
+        return ['result' => 'ok', 'result_text' => 'Correcto. La imagen fue guardada con exito.', 'id_foto' => $id];
+    }
+
+    public function cirugia_surtir_eliminar_foto(){
+        $id_cirugia_foto = intval(Requesting("id_cirugia_foto"));
+        if (!$id_cirugia_foto) {
+            return $this->DatosIncorrectos();
+        }
+        // No se borra el archivo: puede estar ligado a otras cirugías.
+        ExecuteSQL("DELETE FROM cirugia_foto WHERE id_cirugia_foto = " . $id_cirugia_foto);
+        return ['result' => 'ok', 'result_text' => 'El registro ha sido eliminado'];
+    }
+
+    // Guardar cambios y surtir: la cirugía pasa a SURTIDA (2) y se cierra el tiempo de surtido.
+    public function cirugia_surtir_finalizar(){
+        $id_cirugia = intval(Requesting("id_cirugia"));
+        if (!$id_cirugia) {
+            return $this->DatosIncorrectos();
+        }
+        $estatus = GetValueSQL("SELECT estatus FROM cirugia WHERE id_cirugia = " . $id_cirugia, "estatus");
+        if ($estatus === '' || $estatus === null) {
+            return $this->cs_error('La cirugía no existe.');
+        }
+        if (intval($estatus) === 3) {
+            return $this->cs_error('El estatus de la Cirugia NO permite surtirla.');
+        }
+        ExecuteSQL("UPDATE cirugia SET estatus = 2 WHERE id_cirugia = " . $id_cirugia);
+        ExecuteSQL("UPDATE cirugia_tiempo SET tiempo_fin = " . time() . " WHERE id_cirugia = " . $id_cirugia);
+        return ['result' => 'ok', 'result_text' => 'Correcto. La cirugia ha quedado registrada como surtida.'];
+    }
 }

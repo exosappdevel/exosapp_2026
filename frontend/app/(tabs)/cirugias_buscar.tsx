@@ -12,14 +12,14 @@ import {
   Image,
   KeyboardAvoidingView, useWindowDimensions
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useApp } from '../../context/AppContext';
 import ApiService from '@/services/ApiServices';
 import { _TouchableWithoutFeedback } from '../../components/elidev_components';
 import CustomModal from '../../components/CustomModal';
-import { _Header,_DatePicker, _PickerModal, _Background, hexToRGBA, _Footer, _checkBox, _AccordionSection, formatDate } from '../../components/elidev_components';
+import { _Header,_DatePicker, _PickerModal, _Background, hexToRGBA, _Footer, _footer_baseHeight, _checkBox, _AccordionSection, formatDate } from '../../components/elidev_components';
 import { addMonths } from 'date-fns';
 
 interface iOrderList {
@@ -55,7 +55,7 @@ interface iSubdistribuidor {
   no_registrado: string;
 }
 
-const MAX_LIMITE = 100; // Constante para el límite máximo de cirugías a mostrar
+const MAX_LIMITE = 300; // Constante para el límite máximo de cirugías a mostrar
 
 
 export default function Cirugia_BuscarScreen() {
@@ -127,9 +127,19 @@ export default function Cirugia_BuscarScreen() {
   const [resultados, setResultados] = useState([]);
   const [, setResultados_count] = useState(0);
 
-  const { height } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const margin_height = 45;
   const _ClientHeight = height - 130 - margin_height;
+  const insets = useSafeAreaInsets();
+  // _Footer flota (position:absolute) sobre el ScrollView; este espacio extra al
+  // final permite desplazar los últimos resultados por encima del footer.
+  const FOOTER_EXTRA = 56; // alto extra del footer: botón + filtro en dos filas
+  const footerClearance = _footer_baseHeight(false, FOOTER_EXTRA) + insets.bottom + 20;
+
+  // Filtro de texto en vivo sobre los resultados ya cargados (no vuelve a consultar el servidor).
+  const [filtroTexto, setFiltroTexto] = useState('');
+  // El footer solo sube con el teclado cuando se escribe en el filtro; si no, taparía los campos del formulario.
+  const [filtroFocus, setFiltroFocus] = useState(false);
 
 
   // 1. Agregamos una bandera para evitar ejecuciones dobles en modo estricto
@@ -198,13 +208,34 @@ export default function Cirugia_BuscarScreen() {
     colorIcon: '#f56565'
   });
 
+  // Normaliza (minúsculas y sin acentos) para que el filtro no distinga
+  // "Cirugía" de "cirugia".
+  const normalizarTexto = (v: any) =>
+    String(v ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+  const textoFiltro = normalizarTexto(filtroTexto.trim());
+  const resultadosFiltrados: any[] = textoFiltro === ''
+    ? resultados
+    : resultados.filter((r: any) =>
+      [r.codigo, r.estatus_text, r.vendedor]
+        .some((campo) => normalizarTexto(campo).includes(textoFiltro))
+    );
+
   const renderResultados = () => {
     if (loading) return <ActivityIndicator size="large" color={theme.accent} style={{ marginTop: 20 }} />;
     if (resultados.length === 0) return (<View></View>);
 
+    if (resultadosFiltrados.length === 0) {
+      return (
+        <Text style={{ color: theme.textSub, textAlign: 'center', marginTop: 20, fontSize: 14 }}>
+          {t('cirugias_programar.filter_no_matches')}
+        </Text>
+      );
+    }
+
     //alert(JSON.stringify(resultados));
 
-    return resultados.map((item: any, index: number) => {
+    return resultadosFiltrados.map((item: any, index: number) => {
       //alert(JSON.stringify(item));
 
       return (
@@ -433,7 +464,7 @@ export default function Cirugia_BuscarScreen() {
           keyboardVerticalOffset={Platform.OS === 'ios' ? 10 : 10} // Ajusta este número según el alto de tu header
         >
 
-          <ScrollView ref={scrollRef} style={[styles.content, { maxHeight: _ClientHeight }]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" canCancelContentTouches={true} >
+          <ScrollView ref={scrollRef} style={[styles.content, { maxHeight: _ClientHeight }]} contentContainerStyle={{ paddingBottom: footerClearance }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" canCancelContentTouches={true} >
             {/* Form Card */}
             <View style={[styles.formCard, { backgroundColor: hexToRGBA(theme.card, 0), borderColor: theme.border, paddingBottom: 50 }]}>
 
@@ -711,22 +742,46 @@ export default function Cirugia_BuscarScreen() {
           colorIcon={modal.colorIcon}
           onClose={() => setModal({ ...modal, visible: false })}
         />
-        <_Footer Show_Almacen={false} Show_Usermenu={true} >
-          {/* Submit Button */}
-          <TouchableOpacity
-            style={[styles.submitButton, { backgroundColor: theme.accent }]}
-            onPress={handleSubmit}
-            disabled={submitting}
-          >
-            {submitting ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <>
-                <MaterialCommunityIcons name="magnify" size={24} color="#fff" />
-                <Text style={styles.submitButtonText}>{t('cirugias_programar.search_button')}</Text>
-              </>
-            )}
-          </TouchableOpacity>
+        <_Footer Show_Almacen={false} Show_Usermenu={true} keyboardAware keyboardLift={filtroFocus} extraHeight={FOOTER_EXTRA}>
+          {/* Botón de búsqueda arriba y, debajo, el filtro de texto en vivo sobre
+              los resultados ya cargados. */}
+          <View style={{ width: width - 20, alignItems: 'center' }}>
+            <TouchableOpacity
+              style={[styles.submitButton, { backgroundColor: theme.accent, marginTop: 0 }]}
+              onPress={handleSubmit}
+              disabled={submitting}
+            >
+              {submitting ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <>
+                  <MaterialCommunityIcons name="magnify" size={24} color="#fff" />
+                  <Text style={styles.submitButtonText}>{t('cirugias_programar.search_button')}</Text>
+                </>
+              )}
+            </TouchableOpacity>
+
+            <View style={[styles.filterBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
+              <MaterialCommunityIcons name="filter-variant" size={18} color={theme.textSub} />
+              <TextInput
+                style={[styles.filterInput, { color: theme.text }]}
+                placeholder={t('cirugias_programar.filter_placeholder')}
+                placeholderTextColor={theme.textSub}
+                value={filtroTexto}
+                onChangeText={setFiltroTexto}
+                onFocus={() => setFiltroFocus(true)}
+                onBlur={() => setFiltroFocus(false)}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="done"
+              />
+              {filtroTexto !== '' && (
+                <TouchableOpacity onPress={() => setFiltroTexto('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <MaterialCommunityIcons name="close-circle" size={18} color={theme.textSub} />
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
         </_Footer>
       </SafeAreaView>
     </_Background>
@@ -777,6 +832,22 @@ const styles = StyleSheet.create({
   },
   selectorText: {
     fontSize: 14,
+  },
+  filterBox: {
+    alignSelf: 'stretch',
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    height: 44,
+    marginTop: 10,
+  },
+  filterInput: {
+    flex: 1,
+    marginLeft: 6,
+    fontSize: 14,
+    paddingVertical: 0,
   },
   submitButton: {
     flexDirection: 'row',

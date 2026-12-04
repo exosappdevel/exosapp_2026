@@ -26,6 +26,12 @@ export default function Cirugia_Detalle_ViewScreen() {
   const [item, setItem] = useState<any>(null);
   const [error, setError] = useState('');
 
+  // El material surtido puede tener miles de partidas: no viene con el reporte, se
+  // pide la primera vez que se abre la vista "material". null = aún no cargado.
+  const [material, setMaterial] = useState<any[] | null>(null);
+  const [loadingMaterial, setLoadingMaterial] = useState(false);
+  const [errorMaterial, setErrorMaterial] = useState('');
+
   // Selección de fotos para compartir (solo aplica en la vista "fotos").
   const [selectedFotos, setSelectedFotos] = useState<Set<number>>(new Set());
 
@@ -44,7 +50,7 @@ export default function Cirugia_Detalle_ViewScreen() {
       setLoading(true);
       setError('');
       try {
-        const response = await ApiService.get_cirugia_report(id_cirugia);
+        const response = await ApiService.get_cirugia_report(id_cirugia, '1');
         if (!isMounted) return;
         if (response?.result === 'ok') {
           setItem(response.data);
@@ -58,9 +64,35 @@ export default function Cirugia_Detalle_ViewScreen() {
       }
     };
 
+    setMaterial(null);
+    setErrorMaterial('');
     loadReport();
     return () => { isMounted = false; };
   }, [id_cirugia]);
+
+  useEffect(() => {
+    if (vista !== 'material' || material !== null || loadingMaterial || !id_cirugia) return;
+    let isMounted = true;
+    (async () => {
+      setLoadingMaterial(true);
+      setErrorMaterial('');
+      try {
+        const response = await ApiService.cirugia_detalle_material_surtido(id_cirugia);
+        if (!isMounted) return;
+        if (response?.result === 'ok') {
+          setMaterial(Array.isArray(response.data) ? response.data : []);
+        } else {
+          setErrorMaterial(response?.result_text || t('common.error'));
+        }
+      } catch {
+        if (isMounted) setErrorMaterial(t('common.error'));
+      } finally {
+        if (isMounted) setLoadingMaterial(false);
+      }
+    })();
+    return () => { isMounted = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vista, id_cirugia, material]);
 
   // Limpia la selección de fotos al cambiar de vista o de cirugía.
   useEffect(() => {
@@ -90,7 +122,7 @@ export default function Cirugia_Detalle_ViewScreen() {
   // estatus 2 = SURTIDA (ver comentario "Status: 0-cancelada 1-programada
   // 2-surtida ..." en cirugias_buscar.tsx). No se compara contra estatus_text
   // porque el backend lo devuelve mal escrito.
-  const isSurtida = String(item?.estatus) === '2';
+  const isSurtida = (String(item?.estatus) === '2') || (String(item?.estatus) === '3');
   const fotoUrls: string[] = (item?.fotos || []).map((f: any) => getServerFileUrl(appConfig.url, f.foto));
 
   const toggleFotoSelect = (index: number) => {
@@ -230,7 +262,13 @@ export default function Cirugia_Detalle_ViewScreen() {
           >
             <View style={[styles.formCard, { backgroundColor: hexToRGBA(theme.card, 1) }]}>
               {vista === 'material' ? (
-                <_MaterialSurtidoList groups={item?.material_surtido} />
+                loadingMaterial || (material === null && !errorMaterial) ? (
+                  <ActivityIndicator color={theme.accent} style={{ marginVertical: 30 }} />
+                ) : errorMaterial ? (
+                  <Text style={{ color: theme.text, textAlign: 'center', marginVertical: 30 }}>{errorMaterial}</Text>
+                ) : (
+                  <_MaterialSurtidoList groups={material ?? []} />
+                )
               ) : (
                 <ViewShot ref={reportShotRef} options={{ format: 'png', quality: 1.0 }} style={{ width: '100%' }}>
                   <_CirugiaReportFields item={item} showShare={false} />

@@ -23,6 +23,11 @@ interface FooterProps {
     // teclado lo tapa (no hay resize de ventana como en Android). Con true,
     // el footer sube junto con el teclado para poder usar inputs dentro de él.
     keyboardAware?: boolean;
+    // Solo aplica con keyboardAware: cuando es false el footer NO sube con el teclado
+    // (p. ej. mientras se escribe en un campo del formulario de arriba, para que el
+    // footer no tape ese campo). Default true. Cambiarlo a true en el onFocus del
+    // input del footer es suficiente: el teclado tarda un instante en anunciarse.
+    keyboardLift?: boolean;
     // Alto adicional (px) para contenido de más de una fila dentro del footer:
     // el contenedor de hijos mide 50px fijos y el footer 130, así que dos filas
     // (p.ej. botón + input) no caben y se ven apretadas/recortadas. Quien use
@@ -53,20 +58,31 @@ export const _Footer = ({
     children,
     Show_Usermenu = true,
     keyboardAware = false,
+    keyboardLift = true,
     extraHeight = 0
 }: FooterProps) => {
     const router = useRouter();
     const { theme, user, setUser, appConfig } = useApp();
     const insets = useSafeAreaInsets();
     const [keyboardHeight, setKeyboardHeight] = useState(0);
+    const keyboardLiftRef = useRef(keyboardLift);
+    keyboardLiftRef.current = keyboardLift;
+
+    // Altura real del teclado visible (aunque el footer no suba), para poder subir el
+    // footer si keyboardLift pasa a true con el teclado ya abierto (p. ej. al tocar el
+    // filtro del footer estando el teclado abierto por un campo del formulario).
+    const lastKeyboardHeight = useRef(0);
 
     useEffect(() => {
         if (!keyboardAware || Platform.OS !== 'ios') return;
         const showSub = Keyboard.addListener('keyboardWillShow', (e) => {
+            lastKeyboardHeight.current = e.endCoordinates.height;
+            if (!keyboardLiftRef.current) return;
             LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
             setKeyboardHeight(e.endCoordinates.height);
         });
         const hideSub = Keyboard.addListener('keyboardWillHide', () => {
+            lastKeyboardHeight.current = 0;
             LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
             setKeyboardHeight(0);
         });
@@ -75,6 +91,12 @@ export const _Footer = ({
             hideSub.remove();
         };
     }, [keyboardAware]);
+
+    useEffect(() => {
+        if (!keyboardAware || Platform.OS !== 'ios') return;
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        setKeyboardHeight(keyboardLift ? lastKeyboardHeight.current : 0);
+    }, [keyboardLift, keyboardAware]);
     const [showUserMenu, setShowUserMenu] = useState(false);
     const [anchorPos, setAnchorPos] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
     const triggerRef = useRef<View>(null);

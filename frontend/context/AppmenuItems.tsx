@@ -21,6 +21,7 @@ export const AppmenuItems: iMenuItem[] = [
   { id: '7', tab: 'almacen', titleKey: "screens.pickeo", icon: "hospital", color: "#3182ce", href: '/pickeo' },
   { id: '4', tab: 'cirugias', titleKey: "screens.cirugias_programar", icon: "calendar-check", color: "#3182ce", href: '/cirugias_programar' },
   { id: '14', tab: 'cirugias', titleKey: "screens.cirugias_buscar", icon: "file-search", color: "#ecc94b", href: "/cirugias_buscar" },
+  { id: '22', tab: 'cirugias', titleKey: "screens.cirugia_surtir", icon: "clipboard-check-outline", color: "#48bb78", href: "/cirugia_surtir" },
   { id: '10', tab: 'calidad', titleKey: "screens.reporte_piezas_danadas", icon: "alert-decagram-outline", color: "#e53e3e", href: "/reporte_piezas_danadas" },
   { id: '11', tab: 'calidad', titleKey: "screens.reporte_piezas_danadas_view", icon: "glass-fragile", color: "#48bb78", href: "/reporte_piezas_danadas_view" },
   { id: '20', tab: 'paqueteria', titleKey: "screens.paqueteria_por_enviar", icon: "truck-delivery", color: "#48bb78", href: "/paqueteria_por_enviar" },
@@ -117,6 +118,7 @@ export const Tabs_Allowed = () => {
     if (menu_name == 'menu_cirugias') {
       if (isAllowed('menu_cirugias', 'cirugias_programar')) AddMenuItem(menu, "screens.cirugias_programar");
       if (isAllowed('menu_cirugias', 'cirugias_buscar')) AddMenuItem(menu, "screens.cirugias_buscar");
+      if (isAllowed('menu_cirugias', 'cirugia_surtir')) AddMenuItem(menu, "screens.cirugia_surtir");
       if (isAllowed('menu_cirugias', 'cirugias_vista_diario')) AddMenuItem(menu, "screens.cirugias_vista_diario");
     }
 
